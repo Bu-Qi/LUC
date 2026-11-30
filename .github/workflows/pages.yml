@@ -100,6 +100,11 @@ jobs:
                   print('Resuming existing saved checkpoint; start block remains '+str(deployment))
           with open(os.environ['GITHUB_ENV'],'a') as f: f.write('LUC_START_BLOCK='+str(deployment)+'\\n')
           PY
+      - name: Audit LUC fees and DAO flows
+        continue-on-error: true
+        env:
+          QKI_RPC_URLS: ${{ secrets.QKI_RPC_URLS || vars.QKI_RPC_URLS }}
+        run: python scripts/index_fees.py --state-dir .luc-data --seconds 240
       - name: Scan blocks and read LUC power
         id: scan
         continue-on-error: true
@@ -116,6 +121,7 @@ jobs:
           git -C .luc-data config user.name 'github-actions[bot]'
           git -C .luc-data config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if [ -f .luc-data/state.json ]; then git -C .luc-data add state.json; fi
+          if [ -f .luc-data/fee_state.json.gz ]; then git -C .luc-data add fee_state.json.gz; fi
           if [ -d .luc-data/public ]; then git -C .luc-data add public; fi
           if ! git -C .luc-data diff --cached --quiet; then
             git -C .luc-data commit -m 'Update LUC scan checkpoint and power snapshot'
@@ -125,6 +131,7 @@ jobs:
         run: |
           mkdir -p _site/assets _site/data
           cp index.html _site/index.html
+          cp fees.html _site/fees.html
           cp assets/app.js assets/style.css _site/assets/
           touch _site/.nojekyll
           if [ -d .luc-data/public ]; then cp -a .luc-data/public/. _site/data/; fi
