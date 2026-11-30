@@ -71,7 +71,7 @@ def checkpoint(path,s):
     tmp.replace(path)
 def getblock(rpc,n):
     b=rpc.call('eth_getBlockByNumber',[tag(n),False])
-    if not b or not b.get('hash'): raise ValueError('block unavailable')
+    if not b or not b.get('hash') or int(b.get('number','-1'),16)!=n: raise ValueError('block unavailable or mismatched')
     return b
 def read(rpc,selector,n,to=C): return rpc.call('eth_call',[{'to':to,'data':selector},tag(n)])
 def find_start(rpc,head):
@@ -101,6 +101,7 @@ def fetch_many(rpc,method,items):
     for i in range(0,len(items),50):
         chunk=items[i:i+50]
         vals=rpc.many([(method,p) for _,p in chunk])
+        if len(vals)!=len(chunk): raise ValueError('incomplete RPC batch')
         out.update((k,v) for (k,_),v in zip(chunk,vals))
     return out
 def scan_chunk(rpc,s,logs,trace_ok):
@@ -111,7 +112,7 @@ def scan_chunk(rpc,s,logs,trace_ok):
         rows=[logrow(l) for l in ls]
         adj=[int(ls[i+1]['logIndex'],16)==int(ls[i]['logIndex'],16)+1 for i in range(len(ls)-1)]
         inds=[i for i in range(1,len(rows)) if adj[i-1] and pair(rows[i-1],rows[i])]
-        if inds or any(a==ZERO or b==ZERO for a,b,v in rows):
+        if inds or any(b==ZERO and a!=ZERO for a,b,v in rows):
             cand[tx]=(ls,rows,adj,inds)
     txs=fetch_many(rpc,'eth_getTransactionByHash',[(t,[t]) for t in cand])
     blocks=sorted({int(ls[0]['blockNumber'],16) for ls,_,_,inds in cand.values() if inds})
@@ -184,6 +185,16 @@ def dex_chunk(rpc,s,dao,logs):
             if inp==v and out>0:
                 results.append([block,tx,dao,b,str(v),quote,str(out)])
     s['swaps'].extend(results)
+def next_fee_range(s,head,step):
+    """Non-overlapping latest-first interval plus the original historical prefix."""
+    hi,lo=s['recent_high'],s['recent_low']
+    if head<hi: raise ValueError('RPC head behind fee checkpoint')
+    if hi<head: return hi+1,min(head,hi+step),'extend'
+    if lo>s['next']: return max(s['next'],lo-step),lo-1,'backfill'
+    return None
+def coverage(s):
+    lo,hi=s.get('recent_low',1),s.get('recent_high',0)
+    return s['next']-s['start']+max(0,hi-lo+1)
 def public(rpc,s,head,p,err):
     verified=[e for e in s['events'] if e[-1]!='possible']; possible=[e for e in s['events'] if e[-1]=='possible']
     dao={};rank={};daily={};monthly={}
@@ -208,7 +219,11 @@ def public(rpc,s,head,p,err):
         if isinstance(obj,dict): return {k:strings(v) for k,v in obj.items()}
         if isinstance(obj,list): return [strings(v) for v in obj]
         return str(obj) if isinstance(obj,int) and not isinstance(obj,bool) else obj
+    s['events'].sort(key=lambda e:(int(e[0]),int(e[2])))
+    s['swaps'].sort(key=lambda e:(int(e[0]),e[1],e[2],e[3]))
     data=dict(updated_at=utc(),contract=C,start=s['start'],next=s['next'],target=head,error=err,
+        recent_low=s.get('recent_low'),recent_high=s.get('recent_high'),scanned_blocks=coverage(s),
+        history_complete=head is not None and coverage(s)==head-s['start']+1 and err is None,
         confirmed_raw=sum(int(e[5]) for e in verified),possible_raw=sum(int(e[5]) for e in possible),
         confirmed_count=len(verified),possible_count=len(possible),current=current,dao=dao,rank=rank,daily=daily,monthly=monthly,
         recent=s['events'][-100:],direct_burn_raw=s['burn_confirmed'],zero_out_raw=s['zero_out'],mixed_raw=s['mixed'],
@@ -236,18 +251,29 @@ def main():
             start=find_start(rpc,head)
             s=dict(start=start,next=start,hash=None,events=[],out={},**{'in':{}},burn_confirmed=0,zero_out=0,mixed={},flow={},flow_hash={},pairs={},swaps=[])
         if s['hash'] and getblock(rpc,s['next']-1)['hash']!=s['hash']: raise ValueError('checkpoint reorg: audit stopped; reset after review')
-        step=10000; trace_ok=True
-        while s['next']<=head and time.monotonic()<deadline-60:
-            end=min(head,s['next']+step-1)
-            try: logs=query(rpc,C,[T],s['next'],end)
+        if 'recent_low' not in s:
+            # Existing prefix remains intact. Start at the most recent confirmed block.
+            s.update(recent_low=head+1,recent_high=head,recent_hash=getblock(rpc,head)['hash'])
+        if getblock(rpc,s['recent_high'])['hash']!=s['recent_hash']: raise ValueError('latest checkpoint reorg: audit stopped')
+        step=5000; trace_ok=True
+        while time.monotonic()<deadline-60:
+            planned=next_fee_range(s,head,step)
+            if planned is None: break
+            lo,end,direction=planned
+            try:
+                logs=query(rpc,C,[T],lo,end)
+                if len(logs)>250 and end>lo: raise ValueError('split dense log range')
             except Exception:
-                if step==1: raise
-                step=max(1,step//2);continue
+                if step==1 or end==lo: raise
+                step=max(1,(end-lo+1)//2);continue
             endhash=getblock(rpc,end)['hash']
             trace_ok=scan_chunk(rpc,s,logs,trace_ok)
-            s['next']=end+1;s['hash']=endhash;checkpoint(path,s)
-            step=min(100000,step*2)
-            print('fee checkpoint',s['next'],'/',head+1,'events',len(s['events']),flush=True)
+            if direction=='extend':
+                s['recent_high']=end;s['recent_hash']=endhash
+            else: s['recent_low']=lo
+            checkpoint(path,s)
+            step=min(100000,max(step*2,1))
+            print('fee coverage',coverage(s),'/',head-s['start']+1,'recent',s['recent_low'],s['recent_high'],'events',len(s['events']),flush=True)
         # Independently backfill all known verified recipient outflows to V2-like pools.
         known={e[4] for e in s['events'] if e[-1]!='possible' and e[4]!=ZERO}
         try:

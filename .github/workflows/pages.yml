@@ -19,7 +19,7 @@ concurrency:
 jobs:
   index:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: write
     steps:
@@ -104,7 +104,7 @@ jobs:
         continue-on-error: true
         env:
           QKI_RPC_URLS: ${{ secrets.QKI_RPC_URLS || vars.QKI_RPC_URLS }}
-        run: python scripts/index_fees.py --state-dir .luc-data --seconds 240
+        run: python scripts/index_fees.py --state-dir .luc-data --seconds 420
       - name: Scan blocks and read LUC power
         id: scan
         continue-on-error: true
@@ -112,6 +112,7 @@ jobs:
           QKI_RPC_URLS: ${{ secrets.QKI_RPC_URLS || vars.QKI_RPC_URLS }}
           LUC_START_BLOCK: ${{ vars.LUC_START_BLOCK || '0' }}
           LUC_TRACE: ${{ vars.LUC_TRACE || '0' }}
+          LUC_SNAPSHOT_SECONDS: '720'
           SCAN_SECONDS: ${{ inputs.scan_seconds || (github.event_name == 'push' && '60' || '480') }}
         run: python scripts/index_power.py --state-dir .luc-data --seconds "$SCAN_SECONDS"
       - name: Save checkpoint and snapshot

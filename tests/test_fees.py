@@ -3,6 +3,19 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from index_fees import *
 class FeeTests(unittest.TestCase):
+    def test_latest_first_resume(self):
+        s={'start':0,'next':100,'recent_low':1001,'recent_high':1000}
+        self.assertEqual(coverage(s),100)
+        self.assertEqual(next_fee_range(s,1000,50),(951,1000,'backfill'))
+        s['recent_low']=951
+        self.assertEqual(coverage(s),150)
+        self.assertEqual(next_fee_range(s,1010,50),(1001,1010,'extend'))
+        s['recent_high']=1010
+        self.assertEqual(coverage(s),160)
+        self.assertEqual(next_fee_range(s,1010,10000),(100,950,'backfill'))
+        s['recent_low']=100
+        self.assertEqual(coverage(s),1011)
+        self.assertIsNone(next_fee_range(s,1010,50))
     def test_pair_direct(self):
         a,b,c='0x'+'1'*40,'0x'+'2'*40,'0x'+'3'*40
         tx={'to':C,'from':a,'input':A+b[2:].rjust(64,'0')+format(10000,'064x')}

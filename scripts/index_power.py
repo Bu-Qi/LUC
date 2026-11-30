@@ -258,7 +258,7 @@ def make_snapshot(rpc,state):
     total,users,decimals = [uint(v) for v in rpc.many([('eth_call',[{'to':CONTRACT,'data':calldata(k)},tag]) for k in ('totalPower','users','decimals')])]
     if decimals != 3:
         raise ValueError('LUC decimals mismatch')
-    accounts = sorted(set(state['addresses'])); values = {}; deadline = time.monotonic()+240
+    accounts = sorted(set(state['addresses'])); values = {}; deadline = time.monotonic()+max(240,min(1200,int(os.getenv('LUC_SNAPSHOT_SECONDS','720'))))
     for i in range(0,len(accounts),75):
         if time.monotonic() > deadline:
             raise TimeoutError('Snapshot budget exceeded; previous snapshot retained')
